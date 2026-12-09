@@ -10,13 +10,14 @@ import streamlit as st
 
 from src import calculator as calc
 from src.advisor import Investor, explain_advice, inr, project_wealth, recommend
+from src import db as store
 from src.chatbot import KnowledgeBase, answer
 from src.data_loader import load_mutual_funds, load_nse_indices, pick_benchmark
 from src.fund_model import score_funds, train_fund_model
 from src.goal_planner import Goal, plan_goal
 from src.market_model import index_stats, outlook_label, train_market_model
 
-st.set_page_config(page_title="Investment Advisor", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Goal-based Investment Advisor", page_icon="📈", layout="wide")
 
 
 DATASETS = {"data/nse": "vinay20/stock-market-nse-indices-daily-data2000",
@@ -60,11 +61,44 @@ def secret_key():
     return os.environ.get("GEMINI_API_KEY")
 
 
+@st.cache_resource(show_spinner="Connecting to database...")
+def get_db():
+    try:
+        return store.connect()
+    except Exception as e:
+        st.sidebar.error(f"Database not reachable: {e}")
+        return None
+
+
 prices, bench, stats, mkt, fm, scored = load_everything()
 kb = load_kb()
 outlook = outlook_label(mkt["prob_up"])
+db = get_db()
 
-st.title("📈 ML-based Investment Advisor")
+# ---------------- User (saved in MongoDB) ----------------
+with st.sidebar:
+    st.subheader("👤 Your account")
+    if db is None:
+        st.caption("Saving is off (no MONGODB_URI in secrets). Everything still works for this session.")
+        username = ""
+    else:
+        username = store.clean_username(st.text_input("Username", placeholder="e.g. atharva",
+                                                      help="No password. Same username = your saved data comes back."))
+        st.caption(f"Logged in as **{username}** — profile, goals and chat are saved." if username
+                   else "Enter a username to save your profile, goals and chat.")
+
+# load this user's saved data once, when the username changes
+if st.session_state.get("loaded_user") != username:
+    user = store.get_user(db, username) if db is not None and username else {}
+    st.session_state.saved_profile = user.get("profile", {})
+    st.session_state.saved_goals = user.get("goals")
+    st.session_state.chat = store.get_chat(db, username) if db is not None and username else []
+    st.session_state.profile_note = st.session_state.saved_profile.get("note")
+    st.session_state.loaded_user = username
+saving = db is not None and bool(username)
+sp = st.session_state.saved_profile  # previous answers, used as defaults below
+
+st.title("🎯 Goal-based Investment Advisory System")
 st.caption("NSE index data + Indian mutual funds | For academic purposes only, not SEBI-registered advice.")
 
 (tab_adv, tab_calc, tab_goal, tab_chat,
@@ -76,14 +110,16 @@ with tab_adv:
     left, right = st.columns([1, 2])
     with left:
         st.subheader("Your profile")
-        age = st.slider("Age", 18, 75, 22)
-        horizon = st.slider("Investment horizon (years)", 1, 30, 10)
-        sip_amt = st.number_input("Monthly SIP (₹)", 0, 1_000_000, 5000, step=500)
-        lump = st.number_input("One-time lumpsum (₹)", 0, 100_000_000, 0, step=5000)
-        income = st.radio("Income", ["Unstable", "Stable", "Very stable"], index=1, horizontal=True)
-        fall = st.radio("If your portfolio falls 20% in a month, you would...",
-                        ["Sell everything", "Sell some", "Hold", "Buy more"], index=2)
-        exp = st.radio("Investing experience", ["None", "Some", "Experienced"], index=1, horizontal=True)
+        age = st.slider("Age", 18, 75, sp.get("age", 22))
+        horizon = st.slider("Investment horizon (years)", 1, 30, sp.get("horizon_years", 10))
+        sip_amt = st.number_input("Monthly SIP (₹)", 0, 1_000_000, sp.get("monthly_sip", 5000), step=500)
+        lump = st.number_input("One-time lumpsum (₹)", 0, 100_000_000, sp.get("lumpsum", 0), step=5000)
+        INCOME, FALL, EXP = ["Unstable", "Stable", "Very stable"], ["Sell everything", "Sell some", "Hold", "Buy more"], \
+            ["None", "Some", "Experienced"]
+        income = st.radio("Income", INCOME, index=INCOME.index(sp.get("income", "Stable")), horizontal=True)
+        fall = st.radio("If your portfolio falls 20% in a month, you would...", FALL,
+                        index=FALL.index(sp.get("reaction_to_fall", "Hold")))
+        exp = st.radio("Investing experience", EXP, index=EXP.index(sp.get("experience", "Some")), horizontal=True)
         go = st.button("Get recommendation", type="primary", use_container_width=True)
 
     with right:
@@ -108,6 +144,16 @@ with tab_adv:
                 f"{prof['profile']} investor, age {age}, {horizon}-year horizon, SIP ₹{sip_amt}/month, "
                 f"lumpsum ₹{lump}; allocation {rec['allocation']}; funds: "
                 + ", ".join(rec["picks"]["scheme_name"].tolist() if not rec["picks"].empty else []))
+            if saving:
+                profile = {"age": age, "horizon_years": horizon, "monthly_sip": int(sip_amt), "lumpsum": int(lump),
+                           "income": income, "reaction_to_fall": fall, "experience": exp,
+                           "risk_profile": prof["profile"], "risk_score": prof["score"],
+                           "allocation": {k: float(v) for k, v in rec["allocation"].items()},
+                           "funds": rec["picks"]["scheme_name"].tolist() if not rec["picks"].empty else [],
+                           "note": st.session_state["profile_note"]}
+                store.save_profile(db, username, profile)
+                st.session_state.saved_profile = profile
+                st.toast("Profile saved ✅")
 
             st.subheader("📝 Your advice in simple words")
             for i, (heading, text) in enumerate(explain_advice(rec, proj, inv, outlook)):
@@ -132,6 +178,9 @@ with tab_adv:
                 p2.metric("Total invested", f"₹{proj['invested_₹']:,}")
                 p3.metric(f"Value after {horizon} yrs", f"₹{proj['future_value_₹']:,}")
                 st.line_chart(proj["yearly"].set_index("year"))
+        elif sp.get("risk_profile"):
+            st.info(f"Welcome back! Your last saved risk profile: **{sp['risk_profile']}** "
+                    f"(score {sp['risk_score']}/16). Click **Get recommendation** to refresh it.")
         else:
             st.info("Fill your profile on the left and click **Get recommendation**.")
 
@@ -202,11 +251,19 @@ with tab_goal:
         {"Goal": "Higher studies", "Cost today (₹)": 2000000, "Years away": 4, "Already saved (₹)": 100000},
         {"Goal": "Retirement", "Cost today (₹)": 30000000, "Years away": 30, "Already saved (₹)": 0},
     ])
-    goals_df = st.data_editor(default_goals, num_rows="dynamic", use_container_width=True, key="goals",
+    if st.session_state.saved_goals:
+        default_goals = pd.DataFrame(st.session_state.saved_goals)
+    goals_df = st.data_editor(default_goals, num_rows="dynamic", use_container_width=True, key=f"goals_{username}",
                               column_config={"Years away": st.column_config.NumberColumn(min_value=1, max_value=50, step=1)})
     g1, g2 = st.columns(2)
     infl = g1.slider("Inflation (% per year)", 0.0, 12.0, 6.0, 0.5, help="Long-run Indian inflation is about 5-6%")
     gstep = g2.slider("Increase SIPs every year by (%)", 0, 20, 0, help="Step-up: makes today's SIP smaller")
+    if saving and st.button("💾 Save my goals"):
+        rows = goals_df.dropna(subset=["Goal"]).to_dict("records")
+        rows = [{k: (v.item() if hasattr(v, "item") else v) for k, v in r.items()} for r in rows]  # numpy -> python
+        store.save_goals(db, username, rows)
+        st.session_state.saved_goals = rows
+        st.toast("Goals saved ✅")
 
     plans = []
     for _, r in goals_df.dropna(subset=["Goal", "Cost today (₹)", "Years away"]).iterrows():
@@ -281,8 +338,13 @@ with tab_chat:
                 st.caption("Sources: " + "; ".join(res["sources"][:3]))
         st.session_state.chat.append({"role": "user", "content": question})
         st.session_state.chat.append({"role": "assistant", "content": res["text"], "funds": res["funds"]})
+        if saving:  # only text is stored; fund tables are rebuilt from data, not saved
+            store.add_chat(db, username, "user", question)
+            store.add_chat(db, username, "assistant", res["text"])
     if st.session_state.chat and st.button("Clear chat"):
         st.session_state.chat = []
+        if saving:
+            store.clear_chat(db, username)
         st.rerun()
 
 # ---------------- Market ----------------

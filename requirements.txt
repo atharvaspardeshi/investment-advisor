@@ -8,3 +8,4 @@ streamlit>=1.38
 kagglehub>=0.2
 requests>=2.31
 pypdf>=4.0
+pymongo[srv]>=4.6

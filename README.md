@@ -1,4 +1,4 @@
-# 📈 ML-based Investment Advisory System
+# 🎯 Goal-based Investment Advisory System
 
 An investment advisor for Indian investors that combines **NSE market data** and **mutual fund data** with machine learning to recommend a personalised portfolio and SIP plan.
 
@@ -88,6 +88,25 @@ python main.py                       # trains models, saves results + charts to 
 streamlit run app.py                 # opens the web app in the browser
 ```
 Use `python main.py --benchmark "NIFTY BANK"` to model a different index.
+
+## Database (MongoDB Atlas)
+Users type a **username** in the sidebar (no password). Their **risk profile**, **goals** and **AI chat history** are saved in MongoDB Atlas and come back the next time they use the same username.
+
+| Collection | One document per | Stores |
+|---|---|---|
+| `users` | username | latest risk-profile answers + result, saved goals |
+| `chats` | chat message | username, role, text, time |
+
+**Setup (free, ~5 min):**
+1. On [cloud.mongodb.com](https://cloud.mongodb.com) create a free **M0** cluster.
+2. *Database Access* → add a database user with a password.
+3. *Network Access* → add `0.0.0.0/0` (Streamlit Cloud has no fixed IP).
+4. *Connect → Drivers* → copy the `mongodb+srv://...` string and put your password in it.
+5. Streamlit Cloud → *Manage app → Settings → Secrets*:
+```toml
+MONGODB_URI = "mongodb+srv://USER:PASSWORD@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority"
+```
+Without `MONGODB_URI` the app still works, just without saving.
 
 ## Results (real Kaggle data, run on Google Colab)
 
