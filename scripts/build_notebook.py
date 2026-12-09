@@ -16,7 +16,7 @@ def code(text, tag=None):
 
 
 md("""
-# 📈 ML-based Investment Advisory System
+# 🎯 Goal-based Investment Advisory System
 **Datasets (Kaggle):**
 1. [NSE 30 Indices Daily Data (2000-)](https://www.kaggle.com/datasets/vinay20/stock-market-nse-indices-daily-data2000), daily OHLC of NSE indices
 2. [Mutual Funds India - Detailed](https://www.kaggle.com/datasets/ravibarnawal/mutual-funds-india-detailed), ~800 schemes with returns, risk and cost
